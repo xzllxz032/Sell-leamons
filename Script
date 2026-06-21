@@ -1,0 +1,348 @@
+--==============================================================
+--  🍋 NatHub — HOME PAGE VISIBILITY FIX (v4.6)
+--==============================================================
+local RS = game:GetService("ReplicatedStorage")
+local CollectionService = game:GetService("CollectionService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local LP = Players.LocalPlayer
+
+local function req(p) local ok,m=pcall(require,p) return ok and m or nil end
+local Tycoon                = req(RS.Modules.Tycoon.Tycoon)
+local TycoonBalances        = req(RS.Modules.Tycoon.Component.TycoonBalances)
+local ClientTycoonBalances  = req(RS.Modules.Tycoon.Component.Client.ClientTycoonBalances)
+local ClientTycoonRebirth   = req(RS.Modules.Tycoon.Component.Client.ClientTycoonRebirth)
+local ClientTycoonAscension = req(RS.Modules.Tycoon.Component.Client.ClientTycoonAscension)
+local ClientTycoonEvolution = req(RS.Modules.Tycoon.Component.Client.ClientTycoonEvolution)
+local ClientTycoonPowers    = req(RS.Modules.Tycoon.Component.Client.ClientTycoonPowers)
+local ClientTycoonPhoneOffers=req(RS.Modules.Tycoon.Component.Client.ClientTycoonPhoneOffers)
+local RemoteSignal          = req(RS.Core.RemoteSignal)
+local RemoteRequest         = req(RS.Core.RemoteRequest)
+local Entity                = req(RS.Core.Entity)
+local Huge                  = req(RS.Modules.Huge)
+local Config                = req(RS.Config)
+
+local State = {
+    AutoBuy=false, AutoUpgradeEarners=false, AutoUpgradePowers=false,
+    AutoWake=false, AutoCashDrop=false, AutoPhone=false, AutoFruit=false,
+    AutoRebirth=false, AutoEvolve=false, AutoAscend=false,
+    AntiAFK=false, SpeedOn=false, SpeedVal=16,
+}
+local function getTycoon() return Tycoon and Tycoon.getLocal() end
+local function afford(price,cur) local ok,r=pcall(function() return price~=nil and price<=cur end) return ok and r end
+
+local _root,_buy,_earn=nil,{},{}
+local function refreshCaches(t)
+    if not t or not t.Instance then return end
+    if _root==t.Instance and #_buy>0 then return end
+    _root,_buy,_earn=t.Instance,{},{}
+    for _,i in CollectionService:GetTagged("Tycoon.Purchase") do if i:IsDescendantOf(_root) then table.insert(_buy,i) end end
+    for _,i in CollectionService:GetTagged("Tycoon.Earner") do if i:IsDescendantOf(_root) then table.insert(_earn,i) end end
+end
+
+local function doAutoBuy(t)
+    local bal=t:GetComponent(TycoonBalances); if not bal then return end
+    for _,inst in _buy do
+        if not State.AutoBuy then return end
+        if inst:GetAttribute("Shown") and not inst:GetAttribute("Purchased") then
+            local e=Entity.getUnsafe(inst)
+            if e and not e.Special then
+                local okp,price=pcall(function() return e:GetPrice() end)
+                if okp and afford(price,bal:GetCash()) then pcall(function() e:TryPurchaseAsync(false) end) end
+            end
+        end
+    end
+end
+local function doUpgradeEarners(t)
+    local bal=t:GetComponent(TycoonBalances); if not bal then return end
+    for _,inst in _earn do
+        if not State.AutoUpgradeEarners then return end
+        local e=Entity.getUnsafe(inst)
+        if e then
+            local okl,lvl=pcall(function() return e:GetUpgradeLevel() end)
+            if okl then
+                local ok,price,count=pcall(function() return e:GetUpgradePrice(lvl, math.huge, bal:GetCash()) end)
+                if ok and count and count>0 then pcall(function() e:UpgradeAsync(count) end) end
+            end
+        end
+    end
+end
+local function doUpgradePowers(t)
+    local bal=t:GetComponent(ClientTycoonBalances); if not bal then return end
+    local pw=t:GetComponent(ClientTycoonPowers); if not (pw and Config) then return end
+    for name in pairs(Config.Powers) do
+        if not State.AutoUpgradePowers then return end
+        local okl,lvl=pcall(function() return pw:GetLevel(name) end)
+        local okm,maxl=pcall(function() return pw:GetMaxLevel(name) end)
+        if okl and okm and maxl and lvl<maxl then
+            local okp,price=pcall(function() return pw:GetUpgradePrice(name) end)
+            local oki,inv=pcall(function() return bal:GetInvestors() end)
+            if okp and price and oki and afford(price,inv) then pcall(function() pw:UpgradeAsync(name) end) end
+        end
+    end
+end
+local function doWake(t)
+    for _,inst in _earn do
+        if not State.AutoWake then return end
+        local e=Entity.getUnsafe(inst)
+        if e and e.WakeAsync then pcall(function() e:WakeAsync() end) end
+    end
+end
+local _phoneCd=0
+local function doPhone(t)
+    if os.clock()<_phoneCd then return end
+    local po=t:GetComponent(ClientTycoonPhoneOffers); if not po then return end
+    local ok,offer=pcall(function() return po:GetCurrentOffer() end)
+    if ok and type(offer)=="number" then pcall(function() po:AcceptOffer() end) _phoneCd=os.clock()+1.5 end
+end
+local function tryRebirth(t)
+    local rb=t:GetComponent(ClientTycoonRebirth); if not rb then return end
+    local ok,pot=pcall(function() return rb:GetPotentialInvestors() end); if not ok then return end
+    local cok,ready=pcall(function() return Huge.one<pot end)
+    if cok and ready then pcall(function() rb:RebirthAsync(false) end) end
+end
+local function tryEvolve(t)
+    local ev=t:GetComponent(ClientTycoonEvolution); if not ev then return end
+    local ok,p=pcall(function() return ev:GetEvolutionProgress() end)
+    if ok and type(p)=="number" and p>=1 then pcall(function() ev:EvolveAsync() end) end
+end
+local function tryAscend(t)
+    local a=t:GetComponent(ClientTycoonAscension); if not a then return end
+    local okd,d=pcall(function() return a:IsDiscovered() end); if not(okd and d) then return end
+    local ok,p=pcall(function() return a:GetAscension() end)
+    if ok and type(p)=="number" and p>=1 then pcall(function() a:AscendAsync() end) end
+end
+
+-- AntiAFK & Speed
+do
+    local ok,redeem=pcall(function() return RemoteRequest.new("CashDropService.Redeem") end)
+    local ok2,newSig=pcall(function() return RemoteSignal.new("CashDropService.New") end)
+    if ok and ok2 and redeem and newSig then
+        newSig.OnClientEvent:Connect(function(id) if State.AutoCashDrop and id~=nil then pcall(function() redeem:InvokeServer(id) end) end end)
+    end
+    local vu=game:GetService("VirtualUser")
+    LP.Idled:Connect(function() if State.AntiAFK then pcall(function() vu:CaptureController() vu:ClickButton2(Vector2.new()) end) end end)
+end
+RunService.Heartbeat:Connect(function()
+    if State.SpeedOn then local c=LP.Character local h=c and c:FindFirstChildOfClass("Humanoid")
+        if h and h.WalkSpeed~=State.SpeedVal then h.WalkSpeed=State.SpeedVal end end
+end)
+
+-- Fruit gather
+local _fruit,_savedCF={},nil
+local function gatherFruit()
+    _fruit={} local myT=getTycoon() and getTycoon().Instance
+    for _,d in workspace:GetDescendants() do
+        if d:IsA("BasePart") and d.Name=="ClickPart" and d.Parent and d.Parent.Name=="Fruit" then
+            local a=d while a.Parent and a.Parent~=workspace do a=a.Parent end
+            if a.Name=="LemonTree" or (myT and d:IsDescendantOf(myT)) then local cd=d:FindFirstChildOfClass("ClickDetector") if cd then table.insert(_fruit,{part=d,cd=cd}) end end
+        end
+    end
+end
+task.spawn(function()
+    local idx=1
+    while true do
+        if State.AutoFruit then
+            local hrp=LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+            if not _savedCF and hrp then _savedCF=hrp.CFrame gatherFruit() idx=1 end
+            if hrp and #_fruit>0 then
+                local f=_fruit[idx]
+                if f and f.part and f.part.Parent then
+                    hrp.CFrame=CFrame.new(f.part.Position+Vector3.new(0,4,0))
+                    task.wait(0.1) local o=hrp.Position
+                    for _,g in _fruit do if g.part and g.part.Parent and (g.part.Position-o).Magnitude<=g.cd.MaxActivationDistance then pcall(function() fireclickdetector(g.cd) end) end end
+                end
+                idx=idx+8 if idx>#_fruit then idx=1 end
+            end
+            task.wait(0.05)
+        else
+            if _savedCF then local hrp=LP.Character and LP.Character:FindFirstChild("HumanoidRootPart") if hrp then pcall(function() hrp.CFrame=_savedCF end) end _savedCF=nil end
+            task.wait(0.2)
+        end
+    end
+end)
+
+--========================= UI DESIGN =========================
+local parent = LP:WaitForChild("PlayerGui")
+local old = parent:FindFirstChild("NatHubRayfield"); if old then old:Destroy() end
+
+local gui = Instance.new("ScreenGui") gui.Name = "NatHubRayfield" gui.ResetOnSpawn = false gui.IgnoreGuiInset = true gui.Parent = parent
+
+local BG = Color3.fromRGB(15, 15, 18)
+local SIDE_BG = Color3.fromRGB(20, 20, 25)
+local CARD_BG = Color3.fromRGB(25, 25, 30)
+local ACCENT = Color3.fromRGB(168, 50, 50)
+local TXT = Color3.fromRGB(240, 240, 245)
+local SUBTXT = Color3.fromRGB(140, 145, 155)
+
+local function corner(o, r) local c = Instance.new("UICorner") c.CornerRadius = UDim.new(0, r or 6) c.Parent = o return c end
+local function pad(o, t, b, l, r) local p = Instance.new("UIPadding") p.PaddingTop = UDim.new(0, t or 0) p.PaddingBottom = UDim.new(0, b or 0) p.PaddingLeft = UDim.new(0, l or 0) p.PaddingRight = UDim.new(0, r or 0) p.Parent = o return p end
+
+-- 🔘 DOIMIY TURADIGAN ICON TUGMA
+local openBtn = Instance.new("ImageButton")
+openBtn.Name = "NatHubIcon" openBtn.Size = UDim2.new(0, 44, 0, 44) openBtn.Position = UDim2.new(0, 15, 0, 140) openBtn.BackgroundColor3 = SIDE_BG openBtn.Image = "rbxassetid://13410427878" openBtn.Parent = gui corner(openBtn, 10)
+local obStr = Instance.new("UIStroke") obStr.Color = ACCENT obStr.Thickness = 1.5 obStr.Parent = openBtn
+
+local bDragging, bDragInput, bDragStart, bStartPos
+openBtn.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then bDragging = true bDragStart = input.Position bStartPos = openBtn.Position input.Changed:Connect(function() if input.UserInputState == Enum.UserInputState.End then bDragging = false end end) end end)
+openBtn.InputChanged:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then bDragInput = input end end)
+UserInputService.InputChanged:Connect(function(input) if input == bDragInput and bDragging then local delta = input.Position - bDragStart openBtn.Position = UDim2.new(bStartPos.X.Scale, bStartPos.X.Offset + delta.X, bStartPos.Y.Scale, bStartPos.Y.Offset + delta.Y) end end)
+
+-- Asosiy Menyu Frame
+local main = Instance.new("Frame") main.Name = "Main" main.Size = UDim2.new(0, 400, 0, 240) main.Position = UDim2.new(0.5, -200, 0.5, -120) main.BackgroundColor3 = BG main.Parent = gui corner(main, 9) main.Visible = true
+local mstr = Instance.new("UIStroke") mstr.Color = Color3.fromRGB(35, 35, 40) mstr.Thickness = 1.2 mstr.Parent = main
+
+-- Topbar
+local topbar = Instance.new("Frame") topbar.Name = "Topbar" topbar.Size = UDim2.new(1, 0, 0, 32) topbar.BackgroundColor3 = SIDE_BG topbar.Parent = main corner(topbar, 9)
+local title = Instance.new("TextLabel") title.Size = UDim2.new(1, -60, 1, 0) title.Position = UDim2.new(0, 12, 0, 0) title.BackgroundTransparency = 1 title.Font = Enum.Font.GothamBold title.TextSize = 12 title.TextColor3 = ACCENT title.TextXAlignment = Enum.TextXAlignment.Left title.Text = "NatHub X | Version 4.5" title.Parent = topbar
+local closeBtn = Instance.new("TextButton") closeBtn.Size = UDim2.new(0, 32, 1, 0) closeBtn.Position = UDim2.new(1, -32, 0, 0) closeBtn.BackgroundTransparency = 1 closeBtn.Text = "X" closeBtn.Font = Enum.Font.GothamBold closeBtn.TextSize = 13 closeBtn.TextColor3 = SUBTXT closeBtn.Parent = topbar
+closeBtn.MouseButton1Click:Connect(function() main.Visible = false end)
+openBtn.MouseButton1Click:Connect(function() main.Visible = not main.Visible end)
+
+-- Chap panel (Sidebar Scrolling)
+local sidebar = Instance.new("ScrollingFrame") sidebar.Name = "Sidebar" sidebar.Size = UDim2.new(0, 115, 1, -32) sidebar.Position = UDim2.new(0, 0, 0, 32) sidebar.BackgroundColor3 = SIDE_BG sidebar.BorderSizePixel = 0 sidebar.ScrollBarThickness = 2 sidebar.ScrollBarImageColor3 = ACCENT sidebar.AutomaticCanvasSize = Enum.AutomaticSize.Y sidebar.CanvasSize = UDim2.new(0, 0, 0, 0) sidebar.Parent = main pad(sidebar, 6, 6, 6, 6)
+local sbLayout = Instance.new("UIListLayout") sbLayout.Padding = UDim.new(0, 4) sbLayout.Parent = sidebar
+local sbLine = Instance.new("Frame") sbLine.Size = UDim2.new(0, 1, 1, -32) sbLine.Position = UDim2.new(0, 115, 0, 32) sbLine.BackgroundColor3 = Color3.fromRGB(35, 35, 40) sbLine.BorderSizePixel = 0 sbLine.Parent = main
+
+-- O'ng tomon konteyner
+local container = Instance.new("Frame") container.Name = "Container" container.Size = UDim2.new(1, -116, 1, -32) container.Position = UDim2.new(0, 116, 0, 32) container.BackgroundTransparency = 1 container.Parent = main
+
+local tabs, pages = {}, {}
+local function createTab(name, isDefault)
+    local btn = Instance.new("TextButton") btn.Size = UDim2.new(1, -4, 0, 28) btn.BackgroundColor3 = isDefault and CARD_BG or Color3.fromRGB(0,0,0) btn.BackgroundTransparency = isDefault and 0 or 1 btn.Text = "  " .. name btn.Font = Enum.Font.GothamBold btn.TextSize = 11 btn.TextColor3 = isDefault and TXT or SUBTXT btn.TextXAlignment = Enum.TextXAlignment.Left btn.Parent = sidebar corner(btn, 5)
+    
+    local pg = Instance.new("ScrollingFrame") pg.Size = UDim2.new(1, 0, 1, 0) pg.BackgroundTransparency = 1 pg.Visible = isDefault pg.ScrollBarThickness = 3 pg.ScrollBarImageColor3 = ACCENT pg.AutomaticCanvasSize = Enum.AutomaticSize.Y pg.CanvasSize = UDim2.new(0,0,0,0) pg.Parent = container pad(pg, 8, 8, 8, 8)
+    local layout = Instance.new("UIListLayout") layout.Padding = UDim.new(0, 5) layout.Parent = pg
+    
+    btn.MouseButton1Click:Connect(function()
+        for _, t in pairs(tabs) do t.BackgroundColor3 = Color3.fromRGB(0,0,0) t.BackgroundTransparency = 1 t.TextColor3 = SUBTXT end
+        for _, p in pairs(pages) do p.Visible = false end
+        btn.BackgroundColor3 = CARD_BG btn.BackgroundTransparency = 0 btn.TextColor3 = TXT pg.Visible = true
+    end)
+    table.insert(tabs, btn) table.insert(pages, pg) return pg
+end
+
+-- SAHIFALAR
+local pHome = createTab("Home", true)
+local pMain = createTab("Main", false)
+local pProg = createTab("Progression", false)
+local pUtil = createTab("Utility", false)
+
+--========================= NOTIFICATION SYSTEM =========================
+local function showNotif(msg)
+    local n = Instance.new("Frame") n.Size = UDim2.new(0, 180, 0, 30) n.Position = UDim2.new(0.5, -90, 0, -40) n.BackgroundColor3 = SIDE_BG n.Parent = gui corner(n, 6)
+    local ns = Instance.new("UIStroke") ns.Color = ACCENT ns.Thickness = 1 ns.Parent = n
+    local nl = Instance.new("TextLabel") nl.Size = UDim2.new(1, 0, 1, 0) nl.BackgroundTransparency = 1 nl.Font = Enum.Font.GothamBold nl.TextSize = 10 nl.TextColor3 = TXT nl.Text = msg nl.Parent = n
+    TweenService:Create(n, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Position = UDim2.new(0.5, -90, 0, 40)}):Play()
+    task.delay(2, function()
+        TweenService:Create(n, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Position = UDim2.new(0.5, -90, 0, -40)}):Play()
+        task.wait(0.3) n:Destroy()
+    end)
+end
+
+--========================= HOME PAGE VISIBILITY FIX =========================
+-- Elementlar endi to'g'ridan-to'g'ri pHome (ScrollingFrame) ichiga joylashtiriladi!
+local welcome = Instance.new("TextLabel") welcome.Size = UDim2.new(1, -4, 0, 24) welcome.BackgroundTransparency = 1 welcome.Font = Enum.Font.GothamBold welcome.TextSize = 13 welcome.TextColor3 = TXT welcome.TextXAlignment = Enum.TextXAlignment.Left welcome.Text = "Welcome to NatHub X!" welcome.Parent = pHome
+
+local desc = Instance.new("TextLabel") desc.Size = UDim2.new(1, -4, 0, 40) desc.BackgroundTransparency = 1 desc.Font = Enum.Font.Gotham desc.TextSize = 11 desc.TextColor3 = SUBTXT desc.TextWrapped = true desc.TextXAlignment = Enum.TextXAlignment.Left desc.Text = "Thanks for using our script. Join our community to get updates, report bugs, and chat with other members!" desc.Parent = pHome
+
+-- 💬 DISCORD BUTTON
+local dcBtn = Instance.new("TextButton") dcBtn.Size = UDim2.new(1, -4, 0, 36) dcBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242) dcBtn.Text = "✨ Copy Discord Invite Link" dcBtn.Font = Enum.Font.GothamBold dcBtn.TextSize = 11 dcBtn.TextColor3 = Color3.fromRGB(255, 255, 255) dcBtn.Parent = pHome corner(dcBtn, 6)
+dcBtn.MouseButton1Click:Connect(function()
+    if setclipboard then
+        setclipboard("https://discord.gg/6KppHH6Qb")
+        showNotif("✅ Discord link copied!")
+    else
+        showNotif("❌ Your executor doesn't support copy!")
+    end
+end)
+
+-- Statistika paneli (Home ichida joylashadi)
+local statBox = Instance.new("Frame") statBox.Size = UDim2.new(1, -4, 0, 46) statBox.BackgroundColor3 = SIDE_BG statBox.Parent = pHome corner(statBox, 6) pad(statBox, 4, 4, 8, 8)
+local grid = Instance.new("UIGridLayout") grid.CellSize = UDim2.new(0.48, 0, 0, 16) grid.CellPadding = UDim2.new(0.04, 0, 0, 4) grid.Parent = statBox
+local function addStat(t) local f = Instance.new("Frame") f.BackgroundTransparency = 1 f.Parent = statBox
+    local l = Instance.new("TextLabel") l.Size = UDim2.new(0.4,0,1,0) l.BackgroundTransparency=1 l.Font=Enum.Font.Gotham l.TextSize=10 l.TextColor3=SUBTXT l.TextXAlignment=Enum.TextXAlignment.Left l.Text=t l.Parent=f
+    local v = Instance.new("TextLabel") v.Size = UDim2.new(0.6,0,1,0) v.Position=UDim2.new(0.4,0,0,0) v.BackgroundTransparency=1 v.Font=Enum.Font.GothamBold v.TextSize=10 v.TextColor3=TXT v.TextXAlignment=Enum.TextXAlignment.Right v.Text="--" v.Parent=f return v end
+local vCash, vInv = addStat("Cash:"), addStat("Investors:")
+local vReb, vEvo = addStat("Rebirths:"), addStat("Evolve:")
+
+--========================= TOGGLES & SLIDERS =========================
+local function addToggle(page, label, key)
+    local row = Instance.new("Frame") row.Size = UDim2.new(1, -4, 0, 34) row.BackgroundColor3 = CARD_BG row.Parent = page corner(row, 6)
+    local rstr = Instance.new("UIStroke") rstr.Color = Color3.fromRGB(35, 35, 40) rstr.Thickness = 0.8 rstr.Parent = row
+    local lbl = Instance.new("TextLabel") lbl.Size = UDim2.new(1, -50, 1, 0) lbl.Position = UDim2.new(0, 10, 0, 0) lbl.BackgroundTransparency = 1 lbl.Font = Enum.Font.Gotham lbl.TextSize = 11 lbl.TextColor3 = TXT lbl.TextXAlignment = Enum.TextXAlignment.Left lbl.Text = label lbl.Parent = row
+    local sw = Instance.new("TextButton") sw.Text = "" sw.AutoButtonColor = false sw.Size = UDim2.new(0, 32, 0, 16) sw.Position = UDim2.new(1, -42, 0.5, -8) sw.BackgroundColor3 = Color3.fromRGB(40, 40, 45) sw.Parent = row corner(sw, 8)
+    local knob = Instance.new("Frame") knob.Size = UDim2.new(0, 12, 0, 12) knob.Position = UDim2.new(0, 2, 0.5, -6) knob.BackgroundColor3 = TXT knob.Parent = sw corner(knob, 6)
+    local function render()
+        local on = State[key]
+        TweenService:Create(sw, TweenInfo.new(0.15), {BackgroundColor3 = on and ACCENT or Color3.fromRGB(40, 40, 45)}):Play()
+        TweenService:Create(knob, TweenInfo.new(0.15, Enum.EasingStyle.Quad), {Position = on and UDim2.new(1, -14, 0.5, -6) or UDim2.new(0, 2, 0.5, -6)}):Play()
+    end
+    sw.MouseButton1Click:Connect(function() State[key] = not State[key] render() end) render()
+end
+
+addToggle(pMain, "Auto Buy Tiles", "AutoBuy")
+addToggle(pMain, "Auto Upgrade Earners", "AutoUpgradeEarners")
+addToggle(pMain, "Auto Upgrade Powers", "AutoUpgradePowers")
+addToggle(pMain, "Auto Collect Fruit", "AutoFruit")
+addToggle(pMain, "Auto Wake Earners", "AutoWake")
+
+addToggle(pProg, "Auto Rebirth", "AutoRebirth")
+addToggle(pProg, "Auto Evolve", "AutoEvolve")
+addToggle(pProg, "Auto Ascend", "AutoAscend")
+addToggle(pProg, "Auto Collect Cash Drops", "AutoCashDrop")
+addToggle(pProg, "Auto Phone Deals", "AutoPhone")
+
+addToggle(pUtil, "Anti-AFK System", "AntiAFK")
+addToggle(pUtil, "Enable Walk Speed", "SpeedOn")
+
+local function addSlider(page, label, min, max, key, speedKey)
+    local row = Instance.new("Frame") row.Size = UDim2.new(1, -4, 0, 44) row.BackgroundColor3 = CARD_BG row.Parent = page corner(row, 6)
+    local rstr = Instance.new("UIStroke") rstr.Color = Color3.fromRGB(35, 35, 40) rstr.Thickness = 0.8 rstr.Parent = row
+    local lbl = Instance.new("TextLabel") lbl.Size = UDim2.new(0.6, 0, 0, 20) lbl.Position = UDim2.new(0, 10, 0, 4) lbl.BackgroundTransparency = 1 lbl.Font = Enum.Font.Gotham lbl.TextSize = 11 lbl.TextColor3 = TXT lbl.TextXAlignment = Enum.TextXAlignment.Left lbl.Text = label lbl.Parent = row
+    local val = Instance.new("TextLabel") val.Size = UDim2.new(0.3, 0, 0, 20) val.Position = UDim2.new(1, -40, 0, 4) val.BackgroundTransparency = 1 val.Font = Enum.Font.GothamBold val.TextSize = 11 val.TextColor3 = ACCENT val.TextXAlignment = Enum.TextXAlignment.Right val.Text = tostring(State[speedKey]) val.Parent = row
+    local track = Instance.new("Frame") track.Size = UDim2.new(1, -20, 0, 4) track.Position = UDim2.new(0, 10, 1, -12) track.BackgroundColor3 = Color3.fromRGB(45, 45, 50) track.Parent = row corner(track, 2)
+    local fill = Instance.new("Frame") fill.Size = UDim2.new(0, 0, 1, 0) fill.BackgroundColor3 = ACCENT fill.Parent = track corner(fill, 2)
+    local sknob = Instance.new("Frame") sknob.Size = UDim2.new(0, 10, 0, 10) sknob.Position = UDim2.new(0, -5, 0.5, -5) sknob.BackgroundColor3 = TXT sknob.ZIndex = 2 sknob.Parent = track corner(sknob, 5)
+    local function setA(a)
+        a = math.clamp(a, 0, 1) local v = math.floor(min + (max - min) * a + 0.5)
+        State[speedKey] = v val.Text = tostring(v) fill.Size = UDim2.new(a, 0, 1, 0) sknob.Position = UDim2.new(a, -5, 0.5, -5)
+    end
+    local dragging = false
+    track.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = true setA((i.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X) end end)
+    UserInputService.InputChanged:Connect(function(i) if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then setA((i.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X) end end)
+    UserInputService.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end end)
+end
+addSlider(pUtil, "Speed Value", 16, 150, "SpeedOn", "SpeedVal")
+
+-- Drag Main Frame
+local dragging, dragInput, dragStart, startPos
+main.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then if not input.Target:IsA("TextButton") and not input.Target:IsA("ScrollingFrame") then dragging = true dragStart = input.Position startPos = main.Position input.Changed:Connect(function() if input.UserInputState == Enum.UserInputState.End then dragging = false end end) end end end)
+main.InputChanged:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then dragInput = input end end)
+UserInputService.InputChanged:Connect(function(input) if input == dragInput and dragging then local delta = input.Position - dragStart main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y) end end)
+
+-- Loop System
+task.spawn(function()
+    while gui.Parent do
+        local t = getTycoon()
+        if t then refreshCaches(t)
+            pcall(function()
+                local bal = t:GetComponent(ClientTycoonBalances) or t:GetComponent(TycoonBalances)
+                if bal then vCash.Text = Huge.formatShort(bal:GetCash()) vInv.Text = Huge.formatShort(bal:GetInvestors()) end
+                local rb = t:GetComponent(ClientTycoonRebirth) if rb then vReb.Text = tostring(rb:GetRebirths()) end
+                local ev = t:GetComponent(ClientTycoonEvolution) if ev then vEvo.Text = string.format("%.0f%%", math.clamp(ev:GetEvolutionProgress()*100, 0, 100)) end
+                if State.AutoBuy then doAutoBuy(t) end
+                if State.AutoUpgradeEarners then doUpgradeEarners(t) end
+                if State.AutoUpgradePowers then doUpgradePowers(t) end
+                if State.AutoWake then doWake(t) end
+                if State.AutoPhone then doPhone(t) end
+                if State.AutoRebirth then tryRebirth(t) end
+                if State.AutoEvolve then tryEvolve(t) end
+                if State.AutoAscend then tryAscend(t) end
+            end)
+        end
+        task.wait(0.1)
+    end
+end)
